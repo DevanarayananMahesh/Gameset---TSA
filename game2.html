@@ -1,0 +1,568 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>LEVEL 2</title>
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=Press+Start+2P&display=swap');
+
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+
+  body {
+    background: #0a0a0f;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    height: 100vh;
+    font-family: 'Press Start 2P', monospace;
+    overflow: hidden;
+    user-select: none;
+  }
+
+  #ui {
+    display: flex;
+    justify-content: space-between;
+    width: 700px;
+    margin-bottom: 10px;
+    color: #fff;
+    font-size: 10px;
+  }
+
+  #score { color: #f0c040; }
+  #best  { color: #60e0ff; }
+  #timer { color: #ff6060; }
+
+  #restartBtn {
+    background:#ff6060;
+    border:2px solid #fff;
+    color:#fff;
+    font-family:'Press Start 2P', monospace;
+    font-size:9px;
+    padding:5px 8px;
+    cursor:pointer;
+    letter-spacing:1px;
+    margin-left:6px;
+  }
+
+  #restartBtn:hover {
+    background:#ff8c8c;
+  }
+
+  #title {
+    color: #fff;
+    font-size: 12px;
+    margin-bottom: 10px;
+    text-align: center;
+  }
+
+  #gameCanvas {
+    border: 2px solid #333;
+    display: block;
+    background: #10101a;
+    image-rendering: pixelated;
+  }
+
+  #overlay {
+    position: absolute;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 16px;
+    color: #fff;
+    margin-top: -100px;
+  }
+
+  #overlay h1 {
+    font-size: 22px;
+    color: #f0c040;
+    text-shadow: 0 0 20px #f0c040aa;
+    letter-spacing: 4px;
+  }
+
+  #overlay p {
+    font-size: 9px;
+    color: #aaa;
+    text-align: center;
+    line-height: 1.8;
+    max-width: 300px;
+  }
+
+  #overlay .hit-msg {
+    font-size: 11px;
+    color: #ff4444;
+    text-shadow: 0 0 10px #ff4444;
+  }
+
+  #startHint {
+    font-size: 9px;
+    color: #60e0ff;
+    animation: blink 1s step-end infinite;
+  }
+
+  @keyframes blink {
+    50% { opacity: 0; }
+  }
+  #skipBtn {
+    background:#ff6060;
+    border:2px solid #fff;
+    color:#fff;
+    font-family:'Press Start 2P', monospace;
+    font-size:9px;
+    padding:5px 8px;
+    cursor:pointer;
+    letter-spacing:1px;
+  }
+  #skipBtn:hover {
+     background:#ff8c8c;
+  }
+</style>
+</head>
+<body>
+
+<div id="title">Remaining time: 5:00</div>
+<div id="ui">
+  <span id="score">SCORE: 0</span>
+  <span id="timer"></span>
+  <span id="best">BEST: 0</span>
+  <button id="restartBtn">RESTART</button>
+  <button id="skipBtn">SKIP</button>
+</div>
+<canvas id="gameCanvas" width="700" height="380"></canvas>
+<div id="overlay">
+  <h1>Level 2: Chest Hunt</h1>
+  <p>Grab the chest before it disappears!</p>
+  <span id="startHint">PRESS SPACE or CLICK TO START</span>
+</div>
+
+<script>
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+const overlay = document.getElementById('overlay');
+const scoreEl = document.getElementById('score');
+const bestEl = document.getElementById('best');
+const timerEl = document.getElementById('timer');
+const restartBtn = document.getElementById('restartBtn');
+
+const W = canvas.width, H = canvas.height;
+const GROUND_Y = H - 60;
+const GROUND_H = 60;
+const HOLE_W = 18;
+const HOLE_H = 10;
+const STICK_W = 8;
+const SURVIVE_SECONDS = 1; // Shorter for level 2
+
+// Player sprite assets
+const playerSprites = {
+  up: new Image(),
+  down: new Image(),
+  left: new Image(),
+  right: new Image()
+};
+playerSprites.up.src = 'assets/player_up.png';
+playerSprites.down.src = 'assets/player_down.png';
+playerSprites.left.src = 'assets/player_left.png';
+playerSprites.right.src = 'assets/player_right.png';
+
+// Floor texture
+const floorImg = new Image();
+floorImg.src = 'assets/floor.png';
+
+// Chest texture
+const chestImg = new Image();
+chestImg.src = 'assets/chest_2d.png';
+
+// Platforms
+let platforms = [
+  {x: 100, y: GROUND_Y - 50, w: 80, h: 20},
+  {x: 200, y: GROUND_Y - 50, w: 100, h: 20},
+  {x: 350, y: GROUND_Y - 100, w: 80, h: 20},
+  {x: 450, y: GROUND_Y - 100, w: 60, h: 20},
+  {x: 550, y: GROUND_Y - 150, w: 100, h: 20},
+  {x: 650, y: GROUND_Y - 200, w: 80, h: 20},
+];
+
+// Chest positions
+const chestPositions = platforms.map(p => ({x: p.x + p.w/2 - 12, y: p.y - 24}));
+
+// Chest state
+let chest = {x: 0, y: 0, visible: false, timer: 0};
+
+// Game state
+let state = 'idle'; // idle, playing, dead, won
+let score = 0, best = 0, startTime = 0;
+let player, holes = [], keys = {}, flashTimer = 0, shakeTimer = 0;
+let animFrame;
+
+// Global timer
+let totalTime = parseInt(localStorage.getItem('remainingTime')) || 300;
+let timeLeft = totalTime;
+let timeInterval;
+
+let playerDir = 'down'; // Default facing
+let playerFrame = 0;
+let playerFrameTimer = 0;
+const PLAYER_FRAME_RATE = 8; // fps
+const PLAYER_FRAME_COUNT = 4;
+
+function updateTitle() {
+  const min = Math.floor(timeLeft / 60);
+  const sec = timeLeft % 60;
+  document.getElementById('title').textContent = `Remaining time: ${min}:${sec.toString().padStart(2, '0')}`;
+}
+
+restartBtn.addEventListener('click', () => {
+  localStorage.setItem('remainingTime', 300);
+  window.location.href = 'index.html';
+});
+
+const skipBtn = document.getElementById('skipBtn');
+skipBtn.addEventListener('click', () => {
+  if (confirm('Are you sure? This is not to be used as a cheat code.')) {
+    localStorage.setItem('remainingTime', timeLeft);
+    window.location.href = 'game3.html';
+  }
+});
+
+function initGame() {
+  keys = {};
+  flashTimer = 0;
+  shakeTimer = 0;
+  score = 0;
+  startTime = Date.now();
+
+  // Player starts center
+  player = {
+    x: W / 2 - 12,
+    y: GROUND_Y - 24,
+    w: 40,
+    h: 40,
+    vx: 0,
+    vy: 0,
+    onGround: false,
+    trail: []
+  };
+
+  // No holes this game
+  holes = [];
+}
+
+
+const GRAVITY = 0.55;
+const SPEED = 3.2;
+const JUMP = -10;
+
+function update() {
+  if (state !== 'playing') return;
+
+  const elapsed = Date.now() - startTime;
+  score = Math.floor(elapsed / 100);
+  scoreEl.textContent = 'SCORE: ' + score;
+  // No survive timer this level
+
+  if (timeLeft <= 0) { die(); return; } // Time's up
+
+  if (flashTimer > 0) flashTimer--;
+  if (shakeTimer > 0) shakeTimer--;
+
+  // Player movement
+  const movingLeft = keys['ArrowLeft'] || keys['a'] || keys['A'];
+  const movingRight = keys['ArrowRight'] || keys['d'] || keys['D'];
+  const jumping = keys['ArrowUp'] || keys['w'] || keys['W'] || keys[' '];
+
+  if (movingLeft)  player.vx = -SPEED;
+  else if (movingRight) player.vx = SPEED;
+  else player.vx *= 0.9;
+
+  // Determine direction
+  if (movingLeft) playerDir = 'left';
+  else if (movingRight) playerDir = 'right';
+  else if (keys['ArrowUp'] || keys['w'] || keys['W']) playerDir = 'up';
+  else if (keys['ArrowDown'] || keys['s'] || keys['S']) playerDir = 'down';
+
+  // Animate frame
+  if (movingLeft || movingRight || keys['ArrowUp'] || keys['w'] || keys['W'] || keys['ArrowDown'] || keys['s'] || keys['S']) {
+    playerFrameTimer++;
+    if (playerFrameTimer >= 60 / PLAYER_FRAME_RATE) {
+      playerFrame = (playerFrame + 1) % PLAYER_FRAME_COUNT;
+      playerFrameTimer = 0;
+    }
+  } else {
+    playerFrame = 0;
+    playerFrameTimer = 0;
+  }
+
+  if (jumping && player.onGround) {
+    player.vy = JUMP;
+    player.onGround = false;
+  }
+
+  player.vy += GRAVITY;
+
+  const prevX = player.x;
+  const prevY = player.y;
+
+  player.x += player.vx;
+  player.y += player.vy;
+
+  // Platform collision
+  player.onGround = false;
+  platforms.forEach(p => {
+    const overlapX = Math.min(player.x + player.w, p.x + p.w) - Math.max(player.x, p.x);
+    const overlapY = Math.min(player.y + player.h, p.y + p.h) - Math.max(player.y, p.y);
+
+    if (overlapX > 0 && overlapY > 0) {
+      if (overlapX < overlapY) {
+        // Resolve horizontal collision
+        if (player.x + player.w / 2 < p.x + p.w / 2) {
+          player.x = p.x - player.w;
+        } else {
+          player.x = p.x + p.w;
+        }
+        player.vx = 0;
+      } else {
+        // Resolve vertical collision
+        if (player.y + player.h / 2 < p.y + p.h / 2) {
+          // Land on top of platform
+          player.y = p.y - player.h;
+          player.vy = 0;
+          player.onGround = true;
+        } else {
+          // Hit head under platform
+          player.y = p.y + p.h;
+          player.vy = 0;
+        }
+      }
+    }
+  });
+
+  // Ground collision
+  if (player.y + player.h >= GROUND_Y) {
+    player.y = GROUND_Y - player.h;
+    player.vy = 0;
+    player.onGround = true;
+  }
+
+  // Wall bounds
+  if (player.x < 0) player.x = 0;
+  if (player.x + player.w > W) player.x = W - player.w;
+
+  // Fall off screen
+  if (player.y > H) {
+    die();
+  }
+
+  // Trail
+  player.trail.push({ x: player.x + player.w/2, y: player.y + player.h/2 });
+  if (player.trail.length > 10) player.trail.shift();
+
+  // Chest logic
+  if (!chest.visible) {
+    chest.timer++;
+    if (chest.timer >= 240) {
+      const pos = chestPositions[Math.floor(Math.random() * chestPositions.length)];
+      chest.x = pos.x;
+      chest.y = pos.y;
+      chest.visible = true;
+      chest.timer = 0;
+    }
+  } else {
+    chest.timer++;
+    if (chest.timer >= 60) {
+      chest.visible = false;
+      chest.timer = 0;
+    }
+  }
+
+  // Chest collision
+  if (chest.visible &&
+      player.x < chest.x + 24 && player.x + player.w > chest.x &&
+      player.y < chest.y + 24 && player.y + player.h > chest.y) {
+    win();
+  }
+}
+
+
+function win() {
+  state = 'won';
+  overlay.style.pointerEvents = 'auto';
+  overlay.innerHTML = `
+    <h1 style="color:#40ff80;text-shadow:0 0 20px #40ff80aa;">YOU WIN LEVEL 2!</h1>
+    <p style="color:#ccc;">You found the chest!<br>The sticks couldn't get you!</p>
+    <button onclick="goToNextLevel()" style="font-family: 'Press Start 2P', monospace; background: #40ff80; color: #000; border: none; padding: 10px; cursor: pointer;">Go to Level 3</button>
+  `;
+  overlay.style.display = 'flex';
+}
+
+function goToNextLevel() {
+  localStorage.setItem('remainingTime', timeLeft);
+  window.location.href = 'game3.html';
+}
+
+function die() {
+  state = 'dead';
+  shakeTimer = 20;
+  flashTimer = 20;
+  if (score > best) best = score;
+  bestEl.textContent = 'BEST: ' + best;
+
+  const reason = timeLeft <= 0 ? "Time's up!" : "You fell!";
+  overlay.innerHTML = `
+    <h1>OUCH!</h1>
+    <p class="hit-msg">${reason}</p>
+    <p>SCORE: ${score}<br>BEST: ${best}</p>
+    <span id="startHint">PRESS SPACE or CLICK TO RETRY</span>
+  `;
+  overlay.style.display = 'flex';
+  overlay.style.pointerEvents = 'none';
+}
+
+function draw() {
+  // Shake effect
+  ctx.save();
+  if (shakeTimer > 0) {
+    ctx.translate(
+      (Math.random() - 0.5) * 6,
+      (Math.random() - 0.5) * 6
+    );
+  }
+
+  // Clear
+  ctx.fillStyle = '#10101a';
+  ctx.fillRect(0, 0, W, H);
+
+  // Background grid
+  ctx.strokeStyle = '#1a1a2e';
+  ctx.lineWidth = 1;
+  for (let x = 0; x < W; x += 40) {
+    ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, GROUND_Y); ctx.stroke();
+  }
+  for (let y = 0; y < GROUND_Y; y += 40) {
+    ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke();
+  }
+
+  // Draw platforms
+  platforms.forEach(p => {
+    if (floorImg.complete && floorImg.naturalWidth > 0) {
+      const tileW = floorImg.width / 2;
+      for (let x = p.x; x < p.x + p.w; x += tileW) {
+        const drawW = Math.min(tileW, p.x + p.w - x);
+        ctx.drawImage(floorImg, 0, 0, floorImg.width, floorImg.height, x, p.y, drawW, p.h);
+      }
+    } else {
+      ctx.fillStyle = '#4a4a5a';
+      ctx.fillRect(p.x, p.y, p.w, p.h);
+    }
+  });
+
+  // Ground base
+  if (floorImg.complete && floorImg.naturalWidth > 0) {
+    // Tile the floor image horizontally at half size
+    const tileW = floorImg.width / 2;
+    for (let x = 0; x < W; x += tileW) {
+      const drawW = Math.min(tileW, W - x);
+      ctx.drawImage(floorImg, 0, 0, floorImg.width, floorImg.height, x, GROUND_Y, drawW, GROUND_H);
+    }
+  } else {
+    // Fallback gradient
+    const groundGrad = ctx.createLinearGradient(0, GROUND_Y, 0, H);
+    groundGrad.addColorStop(0, '#2a2a3a');
+    groundGrad.addColorStop(1, '#1a1a28');
+    ctx.fillStyle = groundGrad;
+    ctx.fillRect(0, GROUND_Y, W, GROUND_H);
+  }
+
+  // Ground top line
+  ctx.strokeStyle = '#5050a0';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(0, GROUND_Y);
+  ctx.lineTo(W, GROUND_Y);
+  ctx.stroke();
+
+  if (!player) { ctx.restore(); return; }
+  // Player trail
+  player.trail.forEach((pt, i) => {
+    const a = i / player.trail.length;
+    ctx.fillStyle = `rgba(100, 200, 255, ${a * 0.3})`;
+    const s = a * 8;
+    ctx.fillRect(pt.x - s/2, pt.y - s/2, s, s);
+  });
+
+  // Draw player sprite
+  let sprite = playerSprites[playerDir];
+  if (sprite.complete && sprite.naturalWidth > 0) {
+  
+    ctx.shadowColor = '#60c8ff';
+    ctx.shadowBlur = 14;
+    ctx.drawImage(
+      sprite,
+      playerFrame * 32, 0, 32, 32,
+      player.x, player.y, player.w, player.h
+    );
+    ctx.shadowBlur = 0;
+  } else {
+    // fallback: draw box
+    ctx.fillStyle = '#60c8ff';
+    ctx.fillRect(player.x, player.y, player.w, player.h);
+  }
+
+  // Draw chest
+  if (chest.visible && chestImg.complete && chestImg.naturalWidth > 0) {
+    ctx.shadowColor = '#ffaa00';
+    ctx.shadowBlur = 10;
+    ctx.drawImage(chestImg, chest.x, chest.y, 24, 24);
+    ctx.shadowBlur = 0;
+  }
+
+  // Scanline overlay
+  for (let y = 0; y < H; y += 4) {
+    ctx.fillStyle = 'rgba(0,0,0,0.08)';
+    ctx.fillRect(0, y, W, 2);
+  }
+
+  ctx.restore();
+}
+
+function loop() {
+  update();
+  draw();
+  animFrame = requestAnimationFrame(loop);
+}
+
+function startGame() {
+  if (state === 'playing') return;
+  initGame();
+  state = 'playing';
+  overlay.style.display = 'none';
+  // Start global timer on game start
+  if (!timeInterval) {
+    timeInterval = setInterval(() => {
+      timeLeft--;
+      if (timeLeft < 0) timeLeft = 0;
+      updateTitle();
+    }, 1000);
+  }
+}
+
+// Controls
+document.addEventListener('keydown', e => {
+  keys[e.key] = true;
+  if (e.key === ' ') {
+    e.preventDefault();
+    if (state === 'idle' || state === 'dead') startGame();
+  }
+});
+document.addEventListener('keyup', e => { keys[e.key] = false; });
+canvas.addEventListener('click', () => { if (state === 'idle' || state === 'dead') startGame(); });
+
+// Start loop
+loop();
+
+// Initialize title
+updateTitle();
+</script>
+</body>
+</html>

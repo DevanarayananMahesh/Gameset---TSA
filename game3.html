@@ -1,0 +1,456 @@
+﻿<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>MAZE LEVEL</title>
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=Press+Start+2P&display=swap');
+
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    background: #060804;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    height: 100vh;
+    font-family: 'Press Start 2P', monospace;
+    overflow: hidden;
+    user-select: none;
+  }
+
+  #ui {
+    display: flex;
+    justify-content: space-between;
+    width: 700px;
+    margin-bottom: 10px;
+    color: #fff;
+    font-size: 10px;
+  }
+
+  #score { color: #a3ff60; }
+  #best  { color: #60e0ff; }
+  #timer { color: #ff6060; }
+
+  #restartBtn {
+    background:#ff6060;
+    border:2px solid #fff;
+    color:#fff;
+    font-family:'Press Start 2P', monospace;
+    font-size:9px;
+    padding:5px 8px;
+    cursor:pointer;
+    letter-spacing:1px;
+    margin-left:6px;
+  }
+
+  #restartBtn:hover { background:#ff8c8c; }
+
+  #title { color: #fff; font-size: 12px; margin-bottom: 10px; text-align: center; }
+
+  #gameCanvas {
+    border: 2px solid #333;
+    display: block;
+    background: #0b1111;
+    image-rendering: pixelated;
+  }
+
+  #overlay {
+    position: absolute;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 16px;
+    color: #fff;
+    margin-top: -100px;
+    pointer-events: none;
+  }
+
+  #overlay h1 {
+    font-size: 22px;
+    color: #70ff70;
+    text-shadow: 0 0 20px #70ff70aa;
+    letter-spacing: 4px;
+  }
+
+  #overlay p { font-size: 10px; color: #aaa; text-align: center; line-height: 1.7; max-width: 310px; }
+
+  #startHint { font-size: 9px; color: #60e0ff; animation: blink 1s step-end infinite; }
+
+  @keyframes blink { 50% { opacity: 0; } }
+</style>
+</head>
+<body>
+
+<div id="title">MAZE RUNNER</div>
+<div id="ui">
+  <span id="score">SCORE: 0</span>
+  <span id="timer">TIME: 0</span>
+  <span id="best">BEST: 0</span>
+  <button id="restartBtn">RESTART</button>
+</div>
+<canvas id="gameCanvas" width="700" height="380"></canvas>
+<div id="overlay">
+  <h1>MAZE ADVENTURE</h1>
+  <p>Use arrow keys / WASD to move. Find the exit. Maze is larger than the screen; the view follows you.</p>
+  <span id="startHint">PRESS SPACE or CLICK TO START</span>
+</div>
+
+<script>
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+const overlay = document.getElementById('overlay');
+const scoreEl = document.getElementById('score');
+const bestEl = document.getElementById('best');
+const timerEl = document.getElementById('timer');
+const restartBtn = document.getElementById('restartBtn');
+
+const W = canvas.width;
+const H = canvas.height;
+const CELL = 40;
+const MAZE_COLS = 60;
+const MAZE_ROWS = 40;
+const WORLD_W = MAZE_COLS * CELL;
+const WORLD_H = MAZE_ROWS * CELL;
+
+// Player sprites
+const playerSprites = {
+  up: new Image(),
+  down: new Image(),
+  left: new Image(),
+  right: new Image()
+};
+playerSprites.up.src = 'assets/player_up.png';
+playerSprites.down.src = 'assets/player_down.png';
+playerSprites.left.src = 'assets/player_left.png';
+playerSprites.right.src = 'assets/player_right.png';
+
+let maze = [];
+let player = null;
+let goal = null;
+let keys = {};
+let state = 'idle'; // idle, playing, won
+let score = 0;
+let best = parseInt(localStorage.getItem('mazeBest') || '0', 10);
+let startTime = 0;
+let elapsedTime = 0;
+let camera = {x:0,y:0};
+let playerDir = 'down';
+let playerFrame = 0;
+let playerFrameTimer = 0;
+const PLAYER_FRAME_RATE = 8;
+const PLAYER_FRAME_COUNT = 4;
+const TOTAL_TIME = 300; // 5 min
+let timeLeft = localStorage.getItem('remainingTime') ? parseInt(localStorage.getItem('remainingTime'),10) : TOTAL_TIME;
+let timeInterval = null;
+
+function initMaze() {
+  maze = Array.from({length: MAZE_ROWS}, (_,y) =>
+    Array.from({length: MAZE_COLS}, (_,x) => ({x,y,walls:[true,true,true,true],visited:false}))
+  );
+
+  const stack = [];
+  const startR = Math.floor(MAZE_ROWS/2);
+  const startC = Math.floor(MAZE_COLS/2);
+  let current = maze[startR][startC];
+  current.visited = true;
+  stack.push(current);
+
+  const dirs = [
+    {dx:0,dy:-1,wi:0,wo:2},
+    {dx:1,dy:0,wi:1,wo:3},
+    {dx:0,dy:1,wi:2,wo:0},
+    {dx:-1,dy:0,wi:3,wo:1}
+  ];
+
+  while (stack.length) {
+    const c = stack[stack.length-1];
+    const neighbors = [];
+
+    for (const d of dirs) {
+      const nx = c.x + d.dx;
+      const ny = c.y + d.dy;
+      if (ny>=0 && ny<MAZE_ROWS && nx>=0 && nx<MAZE_COLS) {
+        const n = maze[ny][nx];
+        if (!n.visited) neighbors.push({node:n,d});
+      }
+    }
+
+    if (neighbors.length === 0) {
+      stack.pop();
+      continue;
+    }
+
+    const {node,d} = neighbors[Math.floor(Math.random()*neighbors.length)];
+    c.walls[d.wi] = false;
+    node.walls[d.wo] = false;
+
+    node.visited = true;
+    stack.push(node);
+  }
+
+  player = {
+    x: (startC + 0.5) * CELL,
+    y: (startR + 0.5) * CELL,
+    r: 10,
+    speed: 2.5,
+  };
+
+  goal = {
+    x: (MAZE_COLS-2 + 0.5) * CELL,
+    y: (MAZE_ROWS-2 + 0.5) * CELL,
+    r: 10,
+  };
+
+  score = 0;
+  elapsedTime = 0;
+  startTime = Date.now();
+  state = 'idle';
+  overlay.style.opacity = '1';
+  overlay.style.pointerEvents = 'none';
+  updateUI();
+}
+
+function updateUI() {
+  scoreEl.textContent = 'SCORE: ' + score;
+  timerEl.textContent = 'TIME: ' + Math.floor(timeLeft / 60) + ':' + String(timeLeft % 60).padStart(2,'0');
+  bestEl.textContent = 'BEST: ' + best;
+  document.getElementById('title').textContent = `Remaining time: ${Math.floor(timeLeft / 60)}:${String(timeLeft % 60).padStart(2,'0')}`;
+}
+
+function clamp(value,min,max){return Math.max(min,Math.min(max,value));}
+
+function tagged() {
+  state = 'dead';
+  overlay.innerHTML = '<h1>TAGGED!</h1><p>You were caught by the red follower.<br>Restarting level...</p>';
+  overlay.style.opacity = '1';
+  overlay.style.pointerEvents = 'auto';
+  if (timeInterval) { clearInterval(timeInterval); timeInterval = null; }
+  localStorage.setItem('remainingTime', TOTAL_TIME);
+  setTimeout(() => { window.location.href = 'game3.html'; }, 900);
+}
+
+function movePlayer(dx,dy) {
+  if (state !== 'playing') return;
+  const nextX = player.x + dx * player.speed;
+  const nextY = player.y + dy * player.speed;
+  const cellX = Math.floor(player.x / CELL);
+  const cellY = Math.floor(player.y / CELL);
+  const cell = maze[cellY][cellX];
+  const quarter = CELL * 0.42;
+
+  // small collision with walls
+  let nx = player.x;
+  let ny = player.y;
+
+  if (dx < 0 && cell.walls[3]) {
+    const wallX = cell.x * CELL + player.r + 2;
+    nx = Math.max(nextX, wallX);
+  } else if (dx > 0 && cell.walls[1]) {
+    const wallX = (cell.x+1)*CELL - player.r - 2;
+    nx = Math.min(nextX, wallX);
+  } else { nx = nextX; }
+
+  if (dy < 0 && cell.walls[0]) {
+    const wallY = cell.y * CELL + player.r + 2;
+    ny = Math.max(nextY, wallY);
+  } else if (dy > 0 && cell.walls[2]) {
+    const wallY = (cell.y+1)*CELL - player.r - 2;
+    ny = Math.min(nextY, wallY);
+  } else { ny = nextY; }
+
+  player.x = clamp(nx, player.r, WORLD_W - player.r);
+  player.y = clamp(ny, player.r, WORLD_H - player.r);
+
+  const dist = Math.hypot(player.x - goal.x, player.y - goal.y);
+  if (dist < player.r + goal.r) {
+    state = 'won';
+    overlay.innerHTML = '<h1>EXIT FOUND!</h1><p>Press RESTART to play again.</p>';
+    overlay.style.opacity = '1';
+    if (timeInterval) { clearInterval(timeInterval); timeInterval = null; }
+
+    // put remaining time for next levels
+    localStorage.setItem('remainingTime', timeLeft);
+
+    const finalScore = Math.max(0, TOTAL_TIME - timeLeft);
+    if (finalScore > best) { best = finalScore; localStorage.setItem('mazeBest', best); }
+    score = finalScore;
+    updateUI();
+  }
+}
+
+function update(dt) {
+  if (state === 'playing') {
+    // end game on timer running out
+    if (timeLeft <= 0) {
+      die();
+      return;
+    }
+
+    
+    score = Math.max(0, TOTAL_TIME - timeLeft);
+
+    const up = keys.ArrowUp || keys.w || keys.W;
+    const down = keys.ArrowDown || keys.s || keys.S;
+    const left = keys.ArrowLeft || keys.a || keys.A;
+    const right = keys.ArrowRight || keys.d || keys.D;
+
+    let dx = 0, dy = 0;
+    if (left) dx -= 1;
+    if (right) dx += 1;
+    if (up) dy -= 1;
+    if (down) dy += 1;
+
+    if (left) playerDir = 'left';
+    else if (right) playerDir = 'right';
+    else if (up) playerDir = 'up';
+    else if (down) playerDir = 'down';
+
+    if (dx !== 0 || dy !== 0) {
+      const len = Math.hypot(dx,dy);
+      dx /= len; dy /= len;
+      movePlayer(dx,dy);
+
+      playerFrameTimer++;
+      if (playerFrameTimer >= 60 / PLAYER_FRAME_RATE) {
+        playerFrame = (playerFrame + 1) % PLAYER_FRAME_COUNT;
+        playerFrameTimer = 0;
+      }
+    } else {
+      playerFrame = 0;
+      playerFrameTimer = 0;
+    }
+
+    updateUI();
+  }
+
+  // camera follow player
+  camera.x = clamp(player.x - W/2, 0, WORLD_W - W);
+  camera.y = clamp(player.y - H/2, 0, WORLD_H - H);
+
+  draw();
+  requestAnimationFrame((t)=>update(t));
+}
+
+function draw() {
+  ctx.clearRect(0,0,W,H);
+
+  // dark background
+  ctx.fillStyle = '#061207';
+  ctx.fillRect(0,0,W,H);
+
+  // draw cells
+  const startCol = Math.floor(camera.x / CELL);
+  const endCol = Math.min(MAZE_COLS-1, Math.ceil((camera.x + W) / CELL));
+  const startRow = Math.floor(camera.y / CELL);
+  const endRow = Math.min(MAZE_ROWS-1, Math.ceil((camera.y + H) / CELL));
+
+  for (let y=startRow; y<=endRow; y++) {
+    for (let x=startCol; x<=endCol; x++) {
+      const cell = maze[y][x];
+      const wx = x * CELL - camera.x;
+      const wy = y * CELL - camera.y;
+
+      ctx.fillStyle = '#102d12';
+      ctx.fillRect(wx+1, wy+1, CELL-2, CELL-2);
+
+      // cell walls
+      ctx.strokeStyle = '#164a1f';
+      ctx.lineWidth = 4;
+
+      if (cell.walls[0]) {
+        ctx.beginPath(); ctx.moveTo(wx,wy); ctx.lineTo(wx+CELL,wy); ctx.stroke(); }
+      if (cell.walls[1]) {
+        ctx.beginPath(); ctx.moveTo(wx+CELL,wy); ctx.lineTo(wx+CELL,wy+CELL); ctx.stroke(); }
+      if (cell.walls[2]) {
+        ctx.beginPath(); ctx.moveTo(wx,wy+CELL); ctx.lineTo(wx+CELL,wy+CELL); ctx.stroke(); }
+      if (cell.walls[3]) {
+        ctx.beginPath(); ctx.moveTo(wx,wy); ctx.lineTo(wx,wy+CELL); ctx.stroke(); }
+    }
+  }
+
+  // goal
+  const gx = goal.x - camera.x;
+  const gy = goal.y - camera.y;
+  ctx.fillStyle = 'rgba(130,255,130,0.95)';
+  ctx.beginPath(); ctx.arc(gx,gy,goal.r+4,0,Math.PI*2); ctx.fill();
+  ctx.fillStyle = '#8efd8f';
+  ctx.beginPath(); ctx.arc(gx,gy,goal.r,0,Math.PI*2); ctx.fill();
+
+  // player
+  const px = player.x - camera.x;
+  const py = player.y - camera.y;
+  const sprite = playerSprites[playerDir] || playerSprites.down;
+
+  if (sprite.complete && sprite.naturalWidth) {
+    const drawSize = 32;
+    const drawX = px - drawSize/2;
+    const drawY = py - drawSize/2;
+    ctx.shadowColor = '#60c8ff';
+    ctx.shadowBlur = 10;
+    ctx.drawImage(sprite,
+      playerFrame * 32, 0, 32, 32,
+      drawX, drawY, drawSize, drawSize
+    );
+    ctx.shadowBlur = 0;
+  } else {
+    ctx.fillStyle = '#ffb86c';
+    ctx.beginPath(); ctx.arc(px,py,player.r+2,0,Math.PI*2); ctx.fill();
+    ctx.fillStyle = '#f8f871';
+    ctx.beginPath(); ctx.arc(px,py,player.r,0,Math.PI*2); ctx.fill();
+  }
+
+  // mini center reticle
+  ctx.strokeStyle = '#ffffff33';
+  ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.arc(px,py,player.r+6,0,Math.PI*2); ctx.stroke();
+}
+
+function startGame() {
+  if (state === 'playing') return;
+  state = 'playing';
+  overlay.style.opacity = '0';
+  overlay.style.pointerEvents = 'none';
+
+  if (!timeInterval) {
+    timeInterval = setInterval(() => {
+      timeLeft = Math.max(0, timeLeft - 1);
+      localStorage.setItem('remainingTime', timeLeft);
+      if (timeLeft <= 0) {
+        clearInterval(timeInterval);
+        timeInterval = null;
+        die();
+        return;
+      }
+      updateUI();
+    }, 1000);
+  }
+}
+
+window.addEventListener('keydown', e => {
+  keys[e.key] = true;
+  if (state === 'idle' && (e.key === ' ' || e.key === 'Enter')) {
+    startGame();
+  }
+});
+
+window.addEventListener('keyup', e => { keys[e.key] = false; });
+
+canvas.addEventListener('click', () => {
+  if (state === 'idle') startGame();
+});
+
+restartBtn.addEventListener('click', () => {
+  localStorage.setItem('remainingTime', TOTAL_TIME);
+  window.location.href = 'index.html';
+});
+
+initMaze();
+updateUI();
+requestAnimationFrame(update);
+</script>
+
+</body>
+</html>
